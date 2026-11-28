@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Alert logic
+        run: node tests/test_logic.mjs
+      - name: Workflow JSON is up to date with code/*.js
+        run: |
+          cp n8n/homelab-monitor.json /tmp/committed.json
+          python3 n8n/build.py
+          diff -u /tmp/committed.json n8n/homelab-monitor.json
+      - name: Agent compiles and runs
+        run: |
+          python3 -m py_compile agent/homelab-heartbeat.py
+          HEARTBEAT_ENV=/dev/null python3 agent/homelab-heartbeat.py --dry-run
