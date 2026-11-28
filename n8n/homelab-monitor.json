@@ -1,0 +1,285 @@
+{
+  "name": "Homelab monitor → Signal",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 🏠 Homelab monitor → Signal\n1. **Format for Signal**: set FROM / TO numbers\n2. **Targets**: set your URLs\n3. **Evaluate heartbeat**: TOKEN must match the agent's HEARTBEAT_TOKEN\n4. Run **Manual test** once, then **Activate**",
+        "height": 220,
+        "width": 420
+      },
+      "id": "cd2cc355-c633-59f9-a764-250353dbdf68",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "homelab-heartbeat",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "4c330e38-dd16-57b2-ab9d-99e688437f7c",
+      "name": "Heartbeat webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "c698b82b-f147-5c4d-ac9d-87a44576a58f"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── Evaluate heartbeat ──────────────────────────────────────────────\n// Input: POST /webhook/homelab-heartbeat from agent/homelab-heartbeat.py\n// Output: at most one item { message } when something changed, else nothing.\n\n// ===== settings =====\nconst TOKEN = 'CHANGE_ME';        // same value as HEARTBEAT_TOKEN in the agent's env file\nconst DISK_WARN = 85;              // %\nconst DISK_CRIT = 95;              // %\nconst MEM_WARN = 92;               // %\nconst TEMP_WARN = 75;              // °C (Pi 5 throttles around 85)\nconst REMIND_HOURS = 6;            // re-send a still-firing alert this often\n// ====================\n\nconst state = $getWorkflowStaticData('global');\nstate.hosts = state.hosts || {};\nstate.alerts = state.alerts || {};\nconst now = Date.now();\nconst lines = { fired: [], resolved: [], reminded: [] };\n\nfunction ago(ms) {\n  const m = Math.round(ms / 60000);\n  return m < 90 ? `${m}m` : `${Math.round(m / 60)}h`;\n}\n\nfunction reconcile(owns, firing) {\n  for (const [key, text] of Object.entries(firing)) {\n    const a = state.alerts[key];\n    if (!a) {\n      state.alerts[key] = { text, since: now, notified: now };\n      lines.fired.push(text);\n    } else {\n      a.text = text;\n      if (now - a.notified > REMIND_HOURS * 3600e3) {\n        a.notified = now;\n        lines.reminded.push(`${text} (for ${ago(now - a.since)})`);\n      }\n    }\n  }\n  for (const key of Object.keys(state.alerts)) {\n    if (owns(key) && !(key in firing)) {\n      lines.resolved.push(`${state.alerts[key].text} (after ${ago(now - state.alerts[key].since)})`);\n      delete state.alerts[key];\n    }\n  }\n}\n\nfor (const item of $input.all()) {\n  const headers = item.json.headers || {};\n  const b = item.json.body || {};\n  if (headers['x-heartbeat-token'] !== TOKEN || !b.host) continue; // ignore strangers\n\n  const host = String(b.host).replace(/[^\\w.-]/g, '').slice(0, 40);\n  state.hosts[host] = {\n    last: now,\n    uptime_h: b.uptime_h,\n    load1: b.load1,\n    mem_pct: b.mem_pct,\n    temp_c: b.temp_c,\n  };\n\n  const firing = {};\n  for (const d of b.disks || []) {\n    if (d.pct >= DISK_CRIT) firing[`${host}:disk:${d.mount}`] = `🔥 ${host}: disk ${d.mount} at ${d.pct}%`;\n    else if (d.pct >= DISK_WARN) firing[`${host}:disk:${d.mount}`] = `⚠️ ${host}: disk ${d.mount} at ${d.pct}%`;\n  }\n  if (b.nas && b.nas.expected && !b.nas.mounted) {\n    firing[`${host}:nas`] = `🔒 ${host}: NAS ${b.nas.path} is locked. Run: sudo unlock-nas.sh`;\n  }\n  for (const c of b.containers_down || []) {\n    firing[`${host}:ctr:${c.name}`] = `📦 ${host}: container ${c.name} is ${c.state}`;\n  }\n  for (const u of b.failed_units || []) {\n    firing[`${host}:unit:${u}`] = `⚙️ ${host}: systemd unit ${u} failed`;\n  }\n  if (b.mem_pct >= MEM_WARN) firing[`${host}:mem`] = `🧠 ${host}: memory at ${b.mem_pct}%`;\n  if (b.temp_c >= TEMP_WARN) firing[`${host}:temp`] = `🌡️ ${host}: CPU at ${b.temp_c}°C`;\n  if (b.reboot_required) firing[`${host}:reboot`] = `🔁 ${host}: reboot required after updates`;\n\n  // This host just reported in, so its own \":heartbeat\" alert (if any) resolves here too.\n  reconcile((k) => k.startsWith(`${host}:`), firing);\n}\n\nif (!lines.fired.length && !lines.resolved.length && !lines.reminded.length) return [];\n\nconst parts = [];\nif (lines.fired.length) parts.push('🔴 ALERT\\n' + lines.fired.join('\\n'));\nif (lines.reminded.length) parts.push('⏰ STILL FIRING\\n' + lines.reminded.join('\\n'));\nif (lines.resolved.length) parts.push('✅ RESOLVED\\n' + lines.resolved.join('\\n'));\nreturn [{ json: { message: parts.join('\\n\\n') } }];\n"
+      },
+      "id": "c0339cc0-cc13-501f-828c-bd53798a80e3",
+      "name": "Evaluate heartbeat",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "5538a170-c480-58f9-9794-82674447f242",
+      "name": "Every 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── Targets ─────────────────────────────────────────────────────────\n// Endpoints checked every 5 minutes. A target is DOWN when it doesn't answer\n// or answers with HTTP 5xx. 401/403/302 count as UP (the service is alive,\n// it just wants a login).\nconst TARGETS = [\n  { name: 'n8n',         url: 'https://n8n.example.com/healthz' },\n  { name: 'nextcloud',   url: 'https://nextcloud.example.com/status.php' },\n  { name: 'vaultwarden', url: 'https://vault.example.com/alive' },\n  { name: 'jellyfin',    url: 'https://jellyfin.example.com/health' },\n  { name: 'seerr',       url: 'https://requests.example.com/api/v1/status' },\n  { name: 'headscale',   url: 'https://hs.example.com/health' },\n];\n\nreturn TARGETS.map((t) => ({ json: t }));\n"
+      },
+      "id": "2b701cd3-7b55-52f7-87e5-63e79e7408f9",
+      "name": "Targets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 10000,
+          "allowUnauthorizedCerts": true,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "be36b66d-e3ce-5343-9067-e76a91e0ac63",
+      "name": "HTTP check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        220
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── Evaluate checks ─────────────────────────────────────────────────\n// Runs after the HTTP checks. Also raises an alert for any host whose\n// heartbeat agent has gone quiet (host down, network down, or agent broken).\n\n// ===== settings =====\nconst STALE_MINUTES = 10;         // agent sends every 2 min, so 10 min = 5 missed beats\nconst FAILS_BEFORE_ALERT = 2;     // consecutive failed checks before alerting (avoids blips)\nconst REMIND_HOURS = 6;\n// ====================\n\nconst state = $getWorkflowStaticData('global');\nstate.hosts = state.hosts || {};\nstate.alerts = state.alerts || {};\nstate.fails = state.fails || {};\nconst now = Date.now();\nconst lines = { fired: [], resolved: [], reminded: [] };\n\nfunction ago(ms) {\n  const m = Math.round(ms / 60000);\n  return m < 90 ? `${m}m` : `${Math.round(m / 60)}h`;\n}\n\nfunction reconcile(owns, firing) {\n  for (const [key, text] of Object.entries(firing)) {\n    const a = state.alerts[key];\n    if (!a) {\n      state.alerts[key] = { text, since: now, notified: now };\n      lines.fired.push(text);\n    } else {\n      a.text = text;\n      if (now - a.notified > REMIND_HOURS * 3600e3) {\n        a.notified = now;\n        lines.reminded.push(`${text} (for ${ago(now - a.since)})`);\n      }\n    }\n  }\n  for (const key of Object.keys(state.alerts)) {\n    if (owns(key) && !(key in firing)) {\n      lines.resolved.push(`${state.alerts[key].text} (after ${ago(now - state.alerts[key].since)})`);\n      delete state.alerts[key];\n    }\n  }\n}\n\nconst firing = {};\n\n// HTTP results line up 1:1 with the Targets items.\nconst targets = $('Targets').all();\n$input.all().forEach((item, i) => {\n  const t = targets[i] ? targets[i].json : { name: `target-${i}` };\n  const r = item.json;\n  const code = r.statusCode;\n  const down = r.error !== undefined || code === undefined || code >= 500;\n  const key = `http:${t.name}`;\n  state.fails[key] = down ? (state.fails[key] || 0) + 1 : 0;\n  if (down && state.fails[key] >= FAILS_BEFORE_ALERT) {\n    const why = r.error ? (r.error.message || 'no answer') : `HTTP ${code}`;\n    firing[key] = `🌐 ${t.name} is DOWN (${String(why).slice(0, 80)})`;\n  }\n});\n\n// Silent hosts\nfor (const [host, h] of Object.entries(state.hosts)) {\n  if (now - h.last > STALE_MINUTES * 60e3) {\n    firing[`${host}:heartbeat`] = `💀 ${host}: no heartbeat for ${ago(now - h.last)}`;\n  }\n}\n\nreconcile((k) => k.startsWith('http:') || k.endsWith(':heartbeat'), firing);\n\nif (!lines.fired.length && !lines.resolved.length && !lines.reminded.length) return [];\n\nconst parts = [];\nif (lines.fired.length) parts.push('🔴 ALERT\\n' + lines.fired.join('\\n'));\nif (lines.reminded.length) parts.push('⏰ STILL FIRING\\n' + lines.reminded.join('\\n'));\nif (lines.resolved.length) parts.push('✅ RESOLVED\\n' + lines.resolved.join('\\n'));\nreturn [{ json: { message: parts.join('\\n\\n') } }];\n"
+      },
+      "id": "fa53db23-2e30-5a92-88e3-348a99534cea",
+      "name": "Evaluate checks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        220
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "69f785f6-dca7-53cf-8499-48c91a375242",
+      "name": "Manual test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { message: '✅ Test: n8n → Signal works. Monitoring is wired up.' } }];"
+      },
+      "id": "d6236b5e-4ba7-5839-905f-c84d9048fb58",
+      "name": "Test message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── Format for Signal ───────────────────────────────────────────────\n// signal-cli-rest-api: POST /v2/send { number, recipients, message }\n\n// ===== settings =====\nconst SIGNAL_URL = 'http://signal-api:8080/v2/send'; // container name on n8n's network\nconst FROM = '+10000000000';                         // the number registered in signal-api\nconst TO = ['+10000000000'];                         // phone numbers or 'group.xxxxx' ids\nconst PREFIX = '🏠 homelab';\n// ====================\n\nreturn $input.all().map((i) => ({\n  json: {\n    signal_url: SIGNAL_URL,\n    number: FROM,\n    recipients: TO,\n    message: `${PREFIX}\\n\\n${i.json.message}`,\n  },\n}));\n"
+      },
+      "id": "a52fdde0-cc50-5488-a561-401d50716c1f",
+      "name": "Format for Signal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.signal_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ number: $json.number, recipients: $json.recipients, message: $json.message }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "7a08e224-c47d-5685-b1d5-4cf7c2f7e26b",
+      "name": "Send to Signal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        220
+      ]
+    }
+  ],
+  "connections": {
+    "Heartbeat webhook": {
+      "main": [
+        [
+          {
+            "node": "Evaluate heartbeat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate heartbeat": {
+      "main": [
+        [
+          {
+            "node": "Format for Signal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "Targets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Targets": {
+      "main": [
+        [
+          {
+            "node": "HTTP check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP check": {
+      "main": [
+        [
+          {
+            "node": "Evaluate checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate checks": {
+      "main": [
+        [
+          {
+            "node": "Format for Signal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual test": {
+      "main": [
+        [
+          {
+            "node": "Test message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test message": {
+      "main": [
+        [
+          {
+            "node": "Format for Signal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format for Signal": {
+      "main": [
+        [
+          {
+            "node": "Send to Signal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {}
+}
